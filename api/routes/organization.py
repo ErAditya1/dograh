@@ -48,6 +48,7 @@ from api.schemas.telephony_phone_number import (
     ProviderSyncStatus,
 )
 from api.services.auth.depends import (
+    get_user_with_selected_organization,
     get_user,
 )
 from api.schemas.ai_model_configuration import (

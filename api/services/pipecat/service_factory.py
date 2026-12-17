@@ -165,6 +165,7 @@ from pipecat.services.stt_service import STTService, STTSettings
 from pipecat.services.tts_service import TextAggregationMode
 from pipecat.services.xai.tts import XAITTSService, XAIWebsocketTTSSettings
 from pipecat.transcriptions.language import Language
+from pipecat.utils.text.xml_function_tag_filter import XMLFunctionTagFilter
 from pipecat.utils.types import NOT_GIVEN, NotGiven
 
 if TYPE_CHECKING:
@@ -997,6 +998,8 @@ def create_tts_service(
         if plat_voice:
             user_config.tts.voice = plat_voice
 
+    # Create function call filter to prevent TTS from speaking function call tags
+    xml_function_tag_filter = XMLFunctionTagFilter()
     if is_deepgram:
         voice = user_config.tts.voice
         speed = getattr(user_config.tts, "speed", None)
@@ -1053,17 +1056,15 @@ def create_tts_service(
         speed = getattr(user_config.tts, "speed", None)
         location = getattr(user_config.tts, "location", None) or None
         credentials = getattr(user_config.tts, "credentials", None)
-        if credentials:
-            credentials = _serialize_credentials(credentials)
-        settings = GoogleTTSSettings(
-            model=model,
-            language=language,
-            voice=voice,
-            location=location,
-            credentials=credentials,
-        )
-        if speed and speed != 1.0:
-            settings.rate = speed
+
+        settings_kwargs = {
+            "model": model,
+            "voice": voice,
+            "language": language,
+        }
+        if speed is not None and speed != 1.0:
+            settings_kwargs["speaking_rate"] = speed
+
         return GoogleTTSService(
             credentials=credentials,
             location=location,

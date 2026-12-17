@@ -5,6 +5,7 @@ import httpx
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import RedirectResponse
+from loguru import logger
 
 from api.constants import (
     ENABLE_SIGNUP,

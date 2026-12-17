@@ -875,6 +875,10 @@ async def get_workflows(
         None,
         description="Filter by status - can be single value (active/archived) or comma-separated (active,archived)",
     ),
+    admin_only: bool = Query(
+        False,
+        description="Filter to only return workflows created by platform or organization admins",
+    ),
 ) -> list[WorkflowListResponse]:
     """Get all workflows for the authenticated user's organization.
 
@@ -893,6 +897,8 @@ async def get_workflows(
                 await db_client.get_all_workflows_for_listing(
                     organization_id=user.selected_organization_id,
                     status=status_value,
+                    admin_only=bool(admin_only),
+                    current_user_id=user.id,
                 )
             )
         workflows = all_workflows
@@ -901,9 +907,11 @@ async def get_workflows(
         workflows = await db_client.get_all_workflows_for_listing(
             organization_id=user.selected_organization_id,
             status=None,
+            admin_only=bool(admin_only),
+            current_user_id=user.id,
         )
 
-    return await _workflow_list_response(workflows)
+    return await _workflow_list_response(workflows, user)
 
 
 @router.get("/listing")
@@ -930,10 +938,10 @@ async def list_agents(
         sort_by=sort_by,
         sort_order=sort_order,
     )
-    return await _workflow_list_response(workflows)
+    return await _workflow_list_response(workflows, user)
 
 
-async def _workflow_list_response(workflows) -> list[WorkflowListResponse]:
+async def _workflow_list_response(workflows, user: UserModel) -> list[WorkflowListResponse]:
     # Get run counts for all workflows in a single query
     workflow_ids = [workflow.id for workflow in workflows]
     run_counts = await db_client.get_workflow_run_counts(workflow_ids)

@@ -7,6 +7,7 @@ connect, and test workflow canvas nodes, edges, and fields directly.
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from typing import Any, Dict, List, Optional, Tuple
 from loguru import logger

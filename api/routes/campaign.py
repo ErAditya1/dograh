@@ -17,6 +17,7 @@ from api.constants import (
 )
 from api.db import db_client
 from api.db.models import (
+    TelephonyPhoneNumberModel,
     CampaignModel,
     OrganizationConfigurationModel,
     QueuedRunModel,

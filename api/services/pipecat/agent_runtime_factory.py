@@ -187,6 +187,7 @@ class AgentRuntimeFactory:
             if self._run_model_configuration is not None
             else None
         )
+        workflow_override = get_workflow_model_override(run_configs)
         try:
             from api.services.configuration.ai_model_configuration import (
                 get_effective_ai_model_configuration_for_workflow,

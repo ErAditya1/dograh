@@ -779,6 +779,8 @@ class WorkflowClient(BaseDBClient):
         offset: int = 0,
         sort_by: str = "created_at",
         sort_order: str = "desc",
+        admin_only: bool = False,
+        current_user_id: int | None = None,
     ) -> list[WorkflowModel]:
         """Load lightweight agent rows, sorting before slicing paged requests.
 

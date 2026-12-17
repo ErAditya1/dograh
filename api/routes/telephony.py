@@ -33,6 +33,7 @@ from api.enums import CallType, WorkflowRunMode, WorkflowRunState
 from api.errors.failure import failure_already_reported
 from api.errors.telephony_errors import TelephonyError
 from api.sdk_expose import sdk_expose
+from api.services.auth.depends import get_user
 from api.services.authz.context import require
 from api.services.authz.permissions import Perm
 from api.services.call_concurrency import (
