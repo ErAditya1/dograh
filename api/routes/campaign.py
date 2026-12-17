@@ -30,6 +30,7 @@ from api.schemas.campaign import (
     TrafficSplitRequest,
     TrafficSplitResponse,
 )
+from api.services.auth.depends import get_user
 from api.services.authz.context import AuthContext, get_auth_context, require
 from api.services.authz.permissions import Perm
 from api.services.authz.redaction import redact_runs
