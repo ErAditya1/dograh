@@ -10,8 +10,9 @@ from api.constants import BACKEND_API_ENDPOINT, ENVIRONMENT, UI_APP_URL
 from api.db import db_client
 from api.db.models import EmbedTokenModel, UserModel
 from api.enums import PostHogEvent
-from api.services.auth.depends import get_user
-from api.services.posthog_client import capture_event
+from api.services.authz.context import require
+from api.services.authz.permissions import Perm
+from api.services.posthog_tenant import capture_tenant_event
 
 router = APIRouter(prefix="/workflow")
 
@@ -64,7 +65,7 @@ async def create_or_update_embed_token(
     workflow_id: int,
     request: Request,
     embed_request: EmbedTokenRequest,
-    user: UserModel = Depends(get_user),
+    user: UserModel = Depends(require(Perm.WORKFLOWS_PUBLISH)),
 ) -> EmbedTokenResponse:
     """
     Create or update an embed token for a workflow.
@@ -111,14 +112,14 @@ async def create_or_update_embed_token(
             expires_at=expires_at,
         )
 
-    capture_event(
+    await capture_tenant_event(
         distinct_id=str(user.provider_id),
         event=PostHogEvent.AGENT_EMBEDDED,
+        organization_id=user.selected_organization_id,
         properties={
-            "workflow_id": workflow_id,
+            "workflow_uuid": workflow.workflow_uuid,
             "is_new_token": len(existing_tokens) == 0,
             "has_domain_restriction": bool(embed_request.allowed_domains),
-            "organization_id": user.selected_organization_id,
         },
     )
 
@@ -143,7 +144,7 @@ async def create_or_update_embed_token(
 async def get_embed_token(
     workflow_id: int,
     request: Request,
-    user: UserModel = Depends(get_user),
+    user: UserModel = Depends(require(Perm.WORKFLOWS_READ)),
 ) -> Optional[EmbedTokenResponse]:
     """
     Get the embed token for a workflow if it exists.
@@ -187,7 +188,7 @@ async def get_embed_token(
 @router.delete("/{workflow_id}/embed-token")
 async def deactivate_embed_token(
     workflow_id: int,
-    user: UserModel = Depends(get_user),
+    user: UserModel = Depends(require(Perm.WORKFLOWS_PUBLISH)),
 ) -> dict:
     """
     Deactivate the embed token for a workflow.

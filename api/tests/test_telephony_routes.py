@@ -124,17 +124,29 @@ def test_initiate_call_rejects_incomplete_setup_before_run_creation():
     provider.initiate_call.assert_not_awaited()
 
 
-def test_initiate_call_executes_as_workflow_owner_for_shared_org_workflow():
+@pytest.mark.parametrize("uncertain", [False, True])
+def test_initiate_call_executes_as_workflow_owner_for_shared_org_workflow(uncertain):
+    from api.services.telephony.base import CallInitiationUncertainError
+
     app = _make_test_app()
     client = TestClient(app)
 
     workflow = _workflow()
     provider = _provider()
+    if uncertain:
+        provider.PROVIDER_NAME = "dial"
+        provider.initiate_call.side_effect = CallInitiationUncertainError(
+            "unknown outcome", recovery_token="test-token"
+        )
     quota_mock = AsyncMock(
         return_value=SimpleNamespace(has_quota=True, error_message="")
     )
 
     with (
+        patch("api.services.workflow_run_failure.db_client") as failure_db,
+        patch(
+            "api.routes.telephony.mark_workflow_run_failed", new_callable=AsyncMock
+        ) as fail,
         patch("api.routes.telephony.db_client") as mock_db,
         patch("api.routes.telephony.call_concurrency") as mock_concurrency,
         patch(
@@ -150,6 +162,7 @@ def test_initiate_call_executes_as_workflow_owner_for_shared_org_workflow():
             new=AsyncMock(return_value=("https://api.example.com", "wss://ignored")),
         ),
     ):
+        failure_db.update_workflow_run = AsyncMock()
         slot = object()
         mock_concurrency.acquire_org_slot = AsyncMock(return_value=slot)
         mock_concurrency.bind_workflow_run = AsyncMock()
@@ -179,6 +192,16 @@ def test_initiate_call_executes_as_workflow_owner_for_shared_org_workflow():
             json={"workflow_id": workflow.id, "phone_number": "+15551234567"},
         )
 
+    if uncertain:
+        assert response.status_code == 502
+        update = failure_db.update_workflow_run.await_args.kwargs
+        assert update["run_id"] == 501
+        assert update["only_if_unfinished"]
+        assert update["gathered_context"]["call_recovery_token"] == "test-token"
+        assert update["gathered_context"]["call_initiation_uncertain"]
+        fail.assert_not_awaited()
+        mock_concurrency.release_workflow_run_slot.assert_not_awaited()
+        return
     assert response.status_code == 200
     quota_mock.assert_awaited_once_with(
         workflow_id=workflow.id,
@@ -659,3 +682,38 @@ async def test_smallwebrtc_run_reaching_telephony_websocket_closes_without_runni
     assert mock_db.update_workflow_run.await_count == 0
     assert provider_lookup.await_count == 0
     mock_concurrency.unregister_active_call.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_telephony_websocket_leaves_run_initialized_until_stream_starts():
+    """Telnyx opens the media socket while the callee is still ringing. The run
+    must stay 'initialized' until the stream starts, or a busy / no-answer
+    hangup looks like a started pipeline and skips its post-call integrations.
+    """
+    websocket = AsyncMock()
+    workflow_run = SimpleNamespace(
+        id=502,
+        workflow_id=33,
+        mode=WorkflowRunMode.TELNYX.value,
+        state=WorkflowRunState.INITIALIZED.value,
+        initial_context={"provider": "telnyx"},
+        gathered_context={},
+    )
+    workflow = SimpleNamespace(id=33, organization_id=11, user_id=99)
+    provider = SimpleNamespace(PROVIDER_NAME="telnyx", handle_websocket=AsyncMock())
+
+    with (
+        patch("api.routes.telephony.db_client") as mock_db,
+        patch(
+            "api.routes.telephony.get_telephony_provider_for_run",
+            new=AsyncMock(return_value=provider),
+        ),
+    ):
+        mock_db.get_workflow_run = AsyncMock(return_value=workflow_run)
+        mock_db.get_workflow = AsyncMock(return_value=workflow)
+        mock_db.update_workflow_run = AsyncMock()
+
+        await _handle_telephony_websocket(websocket, 33, 11, 502)
+
+    provider.handle_websocket.assert_awaited_once_with(websocket, 33, 11, 502)
+    mock_db.update_workflow_run.assert_not_awaited()

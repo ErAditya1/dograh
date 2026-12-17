@@ -40,6 +40,7 @@ from pipecat.frames.frames import (
     FunctionCallFromLLM,
 )
 from pipecat.processors.aggregators.llm_context import LLMContext
+from pipecat.processors.frame_processor import FrameDirection
 from pipecat.services.google.gemini_live.llm import GeminiLiveLLMService
 from pipecat.utils.tracing.service_decorators import traced_gemini_live
 
@@ -281,7 +282,11 @@ class DograhGeminiLiveLLMService(RealtimeConversationMixin, GeminiLiveLLMService
     # ------------------------------------------------------------------
 
     @opening_request
-    async def _handle_context(self, context: LLMContext | None):
+    async def _handle_context(
+        self,
+        context: LLMContext | None,
+        direction: FrameDirection = FrameDirection.DOWNSTREAM,
+    ):
         if context is None:
             logger.warning(f"{self}: received context trigger before context was set")
             return
@@ -298,6 +303,8 @@ class DograhGeminiLiveLLMService(RealtimeConversationMixin, GeminiLiveLLMService
         else:
             self._context = context
             await self._process_completed_function_calls(send_new_results=True)
+            if direction == FrameDirection.UPSTREAM and self._content_awaiting_response:
+                await self._complete_turn()
 
     async def _prepare_context_for_fresh_session(self) -> None:
         """Account for tool results that will be represented in a history seed.
@@ -356,11 +363,15 @@ class DograhGeminiLiveLLMService(RealtimeConversationMixin, GeminiLiveLLMService
         adapter = self.get_llm_adapter()
         turns = cast(
             "list[Content | ContentDict]",
-            list(adapter.get_llm_invocation_params(self._context).get("messages", [])),
+            list(
+                (await adapter.get_llm_invocation_params(self._context)).get(
+                    "messages", []
+                )
+            ),
         )
         if transcript:
             turns.append(Content(role="model", parts=[Part(text=transcript)]))
-        if not self._is_gemini_3 and (
+        if not self._uses_gemini_3_protocol and (
             not turns or getattr(turns[-1], "role", None) != "user"
         ):
             # Gemini 2.5 requires a seed to end on a user turn. Padding one
@@ -379,7 +390,7 @@ class DograhGeminiLiveLLMService(RealtimeConversationMixin, GeminiLiveLLMService
         except Exception as e:
             await self._handle_send_error(e)
 
-        if not self._is_gemini_3:
+        if not self._uses_gemini_3_protocol:
             # 2.5 only picks seeded history up once a turn completes; let the
             # caller's first utterance carry that completion.
             self._needs_initial_turn_complete_message = True
@@ -410,8 +421,8 @@ class DograhGeminiLiveLLMService(RealtimeConversationMixin, GeminiLiveLLMService
                 turns=[turn],
                 turn_complete=True,
             )
-            # Gemini 3.x also needs a realtime-input nudge to begin inference.
-            if self._is_gemini_3:
+            # Gemini 3 and later need realtime input to begin inference.
+            if self._uses_gemini_3_protocol:
                 await self._session.send_realtime_input(text=" ")
         except Exception as e:
             await self._handle_send_error(e)

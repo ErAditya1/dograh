@@ -4,6 +4,7 @@ from datetime import UTC, date, datetime, time, timedelta
 from typing import Annotated, Any, Dict, List, Literal, Optional
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from fastapi.responses import StreamingResponse
 from loguru import logger
@@ -13,7 +14,9 @@ from redis.exceptions import RedisError
 from api.constants import DEPLOYMENT_MODE, UI_APP_URL
 from api.db import db_client
 from api.db.models import UserModel
-from api.services.auth.depends import get_user, get_user_with_selected_organization
+from api.services.authz.context import AuthContext, get_auth_context, require
+from api.services.authz.permissions import Perm
+from api.services.authz.redaction import redact_runs
 from api.services.call_concurrency import call_concurrency
 from api.services.mps_service_key_client import mps_service_key_client
 from api.services.reports import generate_usage_runs_report_csv
@@ -44,7 +47,7 @@ class OrganizationConcurrentCallsResponse(BaseModel):
 )
 async def get_organization_concurrent_calls(
     response: Response,
-    user: Annotated[UserModel, Depends(get_user_with_selected_organization)],
+    user: Annotated[UserModel, Depends(require(Perm.CALLS_READ))],
 ) -> OrganizationConcurrentCallsResponse:
     """Get your organization's current concurrent call count across all workers.
 
@@ -127,6 +130,10 @@ class MPSBillingCreditsResponse(BaseModel):
     page: int = 1
     limit: int = 50
     total_pages: int = 0
+    # Self-hosted: whether the balance is that of a connected Dograh account
+    # (and its team name), as opposed to a key pasted into a provider.
+    connected_account: bool = False
+    connected_account_name: Optional[str] = None
 
 
 def _optional_int(value: Any) -> Optional[int]:
@@ -205,7 +212,7 @@ class DailyUsageBreakdownResponse(BaseModel):
 
 
 @router.get("/usage/current-period", response_model=CurrentUsageResponse)
-async def get_current_period_usage(user: UserModel = Depends(get_user)):
+async def get_current_period_usage(user: UserModel = Depends(require(Perm.CALLS_READ))):
     """Get current reporting-period usage for the user's organization."""
     if not user.selected_organization_id:
         raise HTTPException(status_code=400, detail="No organization selected")
@@ -218,8 +225,36 @@ async def get_current_period_usage(user: UserModel = Depends(get_user)):
 
 
 async def _oss_mps_credits_response(user: UserModel) -> MPSBillingCreditsResponse:
-    """Aggregate per-key MPS credits for OSS deployments (no billing account)."""
-    usage = await mps_service_key_client.get_usage_by_created_by(str(user.provider_id))
+    """Read the balance of the Dograh account this workspace connected.
+
+    Calls are charged to whichever key their model configuration holds; this
+    is the connected account's balance, whatever keys were added since. A
+    workspace that never connected shows the key its Dograh features run on.
+    """
+    if not user.selected_organization_id:
+        raise HTTPException(status_code=400, detail="No organization selected")
+    account = await mps_service_key_client.find_connected_account(
+        user.selected_organization_id
+    )
+    service_key = (
+        account["service_key"]
+        if account
+        else await mps_service_key_client.find_runtime_service_key(
+            user.selected_organization_id
+        )
+    )
+    if not service_key:
+        # Fresh OSS installs have no models until they connect an account/BYOK.
+        return MPSBillingCreditsResponse()
+    try:
+        usage = await mps_service_key_client.check_service_key_usage(service_key)
+    except httpx.HTTPStatusError as exc:
+        # A key that was pasted and has since been rejected is not a connected
+        # account: answer "not connected" so the page asks to reconnect. Every
+        # other failure stays an error.
+        if account is None and exc.response.status_code in (401, 403):
+            return MPSBillingCreditsResponse()
+        raise
 
     total_used = float(usage.get("total_credits_used", 0.0))
     total_remaining = float(usage.get("remaining_credits", 0.0))
@@ -227,6 +262,8 @@ async def _oss_mps_credits_response(user: UserModel) -> MPSBillingCreditsRespons
         total_credits_used=total_used,
         remaining_credits=total_remaining,
         total_quota=total_used + total_remaining,
+        connected_account_name=(account or {}).get("team_name"),
+        connected_account=account is not None,
     )
 
 
@@ -234,7 +271,7 @@ async def _oss_mps_credits_response(user: UserModel) -> MPSBillingCreditsRespons
 async def get_billing_credits(
     page: int = Query(1, ge=1),
     limit: int = Query(50, ge=1, le=100),
-    user: UserModel = Depends(get_user),
+    user: UserModel = Depends(require(Perm.BILLING_READ)),
     entry_type: Annotated[
         Literal["credit", "purchase", "debit", "grant", "additional_credit"] | None,
         Query(
@@ -340,7 +377,7 @@ async def get_billing_credits(
             total_quota=balance + total_debits,
             account=MPSBillingAccountResponse(
                 id=int(account["id"]),
-                organization_id=int(account["organization_id"]),
+                organization_id=organization_id,
                 billing_mode=str(account["billing_mode"]),
                 cached_balance_credits=balance,
                 currency=str(account.get("currency") or "USD"),
@@ -395,29 +432,30 @@ async def get_billing_credits(
     response_model=MPSCreditPurchaseUrlResponse,
 )
 async def create_mps_credit_purchase_url(
-    user: UserModel = Depends(get_user_with_selected_organization),
+    user: UserModel = Depends(require(Perm.BILLING_READ)),
 ):
     """Create a checkout URL for purchasing organization credits."""
-    if DEPLOYMENT_MODE == "oss":
-        raise HTTPException(
-            status_code=404,
-            detail="Credit purchases are not available in OSS mode",
-        )
-
     organization_id = user.selected_organization_id
     assert organization_id is not None
 
     try:
-        session = await mps_service_key_client.create_credit_purchase_url(
-            organization_id=organization_id,
-            created_by=str(user.provider_id),
-            return_url=f"{UI_APP_URL.rstrip('/')}/billing",
-            billing_details={
-                "source": "dograh_billing",
-                "dograh_user_id": str(user.id),
-                "dograh_provider_id": str(user.provider_id),
-            },
-        )
+        if DEPLOYMENT_MODE == "oss":
+            session = await mps_service_key_client.create_service_key_purchase_url(
+                organization_id
+            )
+        else:
+            session = await mps_service_key_client.create_credit_purchase_url(
+                organization_id=organization_id,
+                created_by=str(user.provider_id),
+                return_url=f"{UI_APP_URL.rstrip('/')}/billing",
+                billing_details={
+                    "source": "dograh_billing",
+                    "dograh_user_id": str(user.id),
+                    "dograh_provider_id": str(user.provider_id),
+                },
+            )
+    except HTTPException:
+        raise
     except Exception as exc:
         logger.error(f"Failed to create MPS credit purchase URL: {exc}")
         raise HTTPException(
@@ -433,6 +471,154 @@ async def create_mps_credit_purchase_url(
             detail="MPS checkout session response missing checkout_url",
         )
     return MPSCreditPurchaseUrlResponse(checkout_url=checkout_url)
+
+
+class BillingPaymentResponse(BaseModel):
+    payment_order_id: int
+    paid_at: str
+    amount_minor: int
+    currency: str
+    gateway_payment_id: Optional[str] = None
+    invoice_number: Optional[str] = None
+    invoice_status: Literal["issued", "pending", "unavailable"]
+
+
+class BillingPaymentsResponse(BaseModel):
+    payments: List[BillingPaymentResponse]
+
+
+def _require_hosted_billing() -> None:
+    """Payments and invoices exist only on hosted deployments.
+
+    A route-level dependency so that it answers before the permission check:
+    on a self-hosted install these routes are simply absent, whoever asks.
+    """
+    if DEPLOYMENT_MODE == "oss":
+        raise HTTPException(
+            status_code=404, detail="Billing is not available in OSS mode"
+        )
+
+
+@router.get(
+    "/billing/payments",
+    response_model=BillingPaymentsResponse,
+    dependencies=[Depends(_require_hosted_billing)],
+)
+async def get_billing_payments(user: UserModel = Depends(require(Perm.BILLING_READ))):
+    """Paid credit top-ups, newest first, each with its tax invoice if any."""
+    organization_id = user.selected_organization_id
+    if not organization_id:
+        raise HTTPException(status_code=400, detail="No organization selected")
+
+    try:
+        result = await mps_service_key_client.list_payments(
+            organization_id=organization_id, created_by=str(user.provider_id)
+        )
+        return BillingPaymentsResponse(**result)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.error(f"Failed to list payments for org {organization_id}: {exc}")
+        raise HTTPException(status_code=502, detail="Could not load payments")
+
+
+class BillingRateResponse(BaseModel):
+    """One per-minute rate, as MPS charges it to this workspace."""
+
+    display_name: str
+    price_per_minute: float
+    currency: str
+    rounding_policy: str
+
+
+class BillingRatesResponse(BaseModel):
+    # Charged on every voice call, whichever models it uses.
+    platform_fee: BillingRateResponse | None = None
+    # Charged on top for calls that use Dograh-hosted models.
+    dograh_models: BillingRateResponse | None = None
+
+
+def _billing_rate(price: dict | None) -> BillingRateResponse | None:
+    if not price:
+        return None
+    return BillingRateResponse(
+        display_name=str(price.get("display_name") or ""),
+        price_per_minute=float(price["price_per_minute"]),
+        currency=str(price.get("currency") or "USD"),
+        rounding_policy=str(price.get("rounding_policy") or ""),
+    )
+
+
+@router.get("/billing/rates", response_model=BillingRatesResponse)
+async def get_billing_rates(user: UserModel = Depends(require(Perm.BILLING_READ))):
+    """The per-minute rates this workspace pays, including any negotiated rate.
+
+    MPS owns pricing; this only passes on what it reports. Self-hosted
+    workspaces get the rate of the Dograh account they connected.
+    """
+    organization_id = user.selected_organization_id
+    if not organization_id:
+        raise HTTPException(status_code=400, detail="No organization selected")
+    if DEPLOYMENT_MODE == "oss":
+        account = await mps_service_key_client.find_connected_account(organization_id)
+        if not account:
+            return BillingRatesResponse()
+        pricing = await mps_service_key_client.get_service_key_pricing(
+            account["service_key"], organization_id=organization_id
+        )
+        if not pricing:
+            return BillingRatesResponse()
+        # Self-hosted calls pay no platform fee: only hosted Dograh reports it.
+        return BillingRatesResponse(
+            dograh_models=_billing_rate(pricing.get("dograh_model"))
+        )
+    # MPSUnavailableError is logged at the client and becomes a 503.
+    pricing = await mps_service_key_client.get_billing_pricing(organization_id)
+    return BillingRatesResponse(
+        platform_fee=_billing_rate(pricing.get("platform_usage")),
+        dograh_models=_billing_rate(pricing.get("dograh_model")),
+    )
+
+
+@router.get(
+    "/billing/invoices/{payment_order_id}/pdf",
+    response_class=Response,
+    responses={200: {"content": {"application/pdf": {}}}},
+    dependencies=[Depends(_require_hosted_billing)],
+)
+async def download_billing_invoice(
+    payment_order_id: int, user: UserModel = Depends(require(Perm.BILLING_READ))
+):
+    """Download a paid credit top-up's tax invoice as a PDF."""
+    organization_id = user.selected_organization_id
+    if not organization_id:
+        raise HTTPException(status_code=400, detail="No organization selected")
+
+    try:
+        mps_response = await mps_service_key_client.get_invoice_pdf(
+            organization_id=organization_id,
+            payment_order_id=payment_order_id,
+            created_by=str(user.provider_id),
+        )
+    except HTTPException:
+        raise
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code == 404:
+            raise HTTPException(status_code=404, detail="Invoice not found")
+        logger.error(f"Failed to fetch invoice for order {payment_order_id}: {exc}")
+        raise HTTPException(status_code=502, detail="Could not download invoice")
+    except Exception as exc:
+        logger.error(f"Failed to fetch invoice for order {payment_order_id}: {exc}")
+        raise HTTPException(status_code=502, detail="Could not download invoice")
+    return Response(
+        content=mps_response.content,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": mps_response.headers.get(
+                "content-disposition", 'attachment; filename="invoice.pdf"'
+            )
+        },
+    )
 
 
 FILTERS_DESCRIPTION = """\
@@ -496,7 +682,8 @@ async def get_usage_history(
         description="Sort order ('asc' or 'desc').",
         pattern="^(asc|desc)$",
     ),
-    user: UserModel = Depends(get_user),
+    user: UserModel = Depends(require(Perm.CALLS_READ)),
+    context: AuthContext = Depends(get_auth_context),
 ):
     """Get paginated workflow runs with usage for the organization."""
     if not user.selected_organization_id:
@@ -554,6 +741,8 @@ async def get_usage_history(
             )
             run.pop("extra", None)
 
+        runs = redact_runs(runs, context)
+
         return {
             "runs": runs,
             "total_dograh_tokens": total_tokens,
@@ -581,7 +770,7 @@ async def download_usage_runs_report(
         None,
         description=FILTERS_DESCRIPTION,
     ),
-    user: UserModel = Depends(get_user),
+    user: UserModel = Depends(require(Perm.CALLS_CONTENT_READ)),
 ) -> StreamingResponse:
     """Download a CSV of runs matching the same filters as `/usage/runs`."""
     if not user.selected_organization_id:
@@ -614,7 +803,7 @@ async def download_usage_runs_report(
 @router.get("/usage/daily-breakdown", response_model=DailyUsageBreakdownResponse)
 async def get_daily_usage_breakdown(
     days: int = Query(7, ge=1, le=30, description="Number of days to include"),
-    user: UserModel = Depends(get_user),
+    user: UserModel = Depends(require(Perm.CALLS_READ)),
 ):
     """Get daily usage breakdown for the last N days. Only available for organizations with pricing."""
     if not user.selected_organization_id:

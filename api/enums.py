@@ -71,6 +71,7 @@ class WorkflowRunMode(Enum):
     TELNYX = "telnyx"
     SMARTFLO = "smartflo"
     WHATSAPP = "whatsapp"
+    DIAL = "dial"
     WEBRTC = "webrtc"
     SMALLWEBRTC = "smallwebrtc"
     TEXTCHAT = "textchat"
@@ -109,6 +110,7 @@ WORKFLOW_RUN_MODES_BY_CHANNEL: dict[str, tuple[str, ...]] = {
         WorkflowRunMode.TELNYX.value,
         WorkflowRunMode.SMARTFLO.value,
         WorkflowRunMode.WHATSAPP.value,
+        WorkflowRunMode.DIAL.value,
         WorkflowRunMode.STASIS.value,
         WorkflowRunMode.VOICE.value,
     ),
@@ -183,6 +185,8 @@ class OrganizationConfigurationKey(Enum):
     ORGANIZATION_BOOTSTRAP = (
         "ORGANIZATION_BOOTSTRAP"  # Single-winner lease for post-signup provisioning
     )
+    MPS_SIGNUP_GRANT = "MPS_SIGNUP_GRANT"  # Team grant / per-actor claim results
+    DOGRAH_CONNECTED_ACCOUNT = "DOGRAH_CONNECTED_ACCOUNT"  # Self-hosted: the Dograh account this workspace connected, and its key
 
 
 class UserConfigurationKey(Enum):
@@ -253,6 +257,18 @@ class PostHogEvent(str, Enum):
     WORKFLOW_CREATED = "workflow_created"
     WORKFLOW_PUBLISHED = "workflow_published"
     WORKFLOW_DUPLICATED = "workflow_duplicated"
+    # Agent-builder lifecycle (fired from the builder worker, survives stream
+    # disconnects). Dedupe by `session_id` for funnels -- a multi-turn build can
+    # emit BUILDER_AGENT_BUILT on each successful turn.
+    BUILDER_AGENT_BUILT = "builder_agent_built"
+    BUILDER_SAVED = "builder_saved"
+    BUILDER_ERROR = "builder_error"
+    BUILDER_CONVERSATION_STARTED = "builder_conversation_started"
+    BUILDER_UNSUPPORTED_REQUEST = "builder_unsupported_request"
+    BUILDER_APPROVAL_REJECTED = "builder_approval_rejected"
+    BUILDER_PACK_LOADED = "builder_pack_loaded"
+    BUILDER_UNDO = "builder_undo"
+    BUILDER_RESTORED = "builder_restored"
     CALL_STARTED = "call_started"
     CALL_COMPLETED = "call_completed"
     CALL_FAILED = "call_failed"
@@ -260,6 +276,7 @@ class PostHogEvent(str, Enum):
     KNOWLEDGE_BASE_CREATED = "knowledge_base_created"
     KNOWLEDGE_BASE_UPDATED = "knowledge_base_updated"
     TOOL_CREATED = "tool_created"
+    TOOL_UPDATED = "tool_updated"
     AGENT_EMBEDDED = "agent_embedded"
     SIGNED_UP = "signed_up"
     SIGNED_IN = "signed_in"

@@ -1,8 +1,10 @@
 """Once-per-organization provisioning of Dograh-managed services.
 
-Bootstrapping mints an MPS service key, stores it as the organization's
-default model configuration, and provisions owner-scoped managed SIP
-connectivity. Service-key minting is not idempotent upstream —
+Bootstrapping mints a hosted organization's MPS service key, stores it as the
+organization's default model configuration, and provisions owner-scoped
+managed SIP connectivity. Self-hosted organizations get no key here: they get
+one by connecting a Dograh account (``dograh_account_connect``). Service-key
+minting is not idempotent upstream —
 ``create_service_key`` is a plain POST — so concurrent callers must not both
 run it.
 
@@ -17,7 +19,7 @@ from datetime import timedelta
 
 from loguru import logger
 
-from api.constants import AUTH_PROVIDER, DEPLOYMENT_MODE
+from api.constants import DEPLOYMENT_MODE
 from api.db import db_client
 from api.db.organization_configuration_client import LEASE_COMPLETED
 from api.enums import OrganizationConfigurationKey
@@ -67,17 +69,20 @@ async def ensure_organization_bootstrapped(
             organization_id, [_BOOTSTRAP_KEY, _CATALOG_DEFAULT_KEY]
         )
     except Exception:
-        logger.warning(
+        logger.opt(exception=True).warning(
             "Failed to read bootstrap state for organization {}; will retry",
             organization_id,
-            exc_info=True,
         )
         return False
     if (state.get(_BOOTSTRAP_KEY) or {}).get("status") == LEASE_COMPLETED:
         return True
 
     default = state.get(_CATALOG_DEFAULT_KEY)
-    has_model_configuration = isinstance(default, str) and bool(default)
+    # Self-hosted organizations configure models themselves, so bootstrap
+    # never waits on (or mints a key for) their model configuration.
+    has_model_configuration = (
+        isinstance(default, str) and bool(default)
+    ) or DEPLOYMENT_MODE == "oss"
     sip_provisioned = await _has_managed_sip_connectivity(organization_id)
 
     owner_token = await db_client.claim_configuration_lease(
@@ -108,10 +113,9 @@ async def ensure_organization_bootstrapped(
         await db_client.release_configuration_lease(
             organization_id, _BOOTSTRAP_KEY, owner_token
         )
-        logger.warning(
+        logger.opt(exception=True).warning(
             "Failed to bootstrap organization {}; will retry on a later request",
             organization_id,
-            exc_info=True,
         )
         return False
 
@@ -157,10 +161,9 @@ async def _bootstrap_organization(
                 created_by=created_by,
             )
         except Exception:
-            logger.warning(
+            logger.opt(exception=True).warning(
                 "Failed to initialize hosted MPS billing account for organization {}",
                 organization_id,
-                exc_info=True,
             )
 
         service_key = await mint_managed_service_key(
@@ -207,12 +210,8 @@ async def mint_managed_service_key(organization_id: int, *, created_by: str) -> 
     """
     data = await mps_service_key_client.create_service_key(
         name=MANAGED_SERVICE_KEY_NAME,
-        description=(
-            "Auto-generated key for OSS user"
-            if AUTH_PROVIDER == "local"
-            else f"Auto-generated key for organization {organization_id}"
-        ),
-        organization_id=(None if AUTH_PROVIDER == "local" else organization_id),
+        description=f"Auto-generated key for organization {organization_id}",
+        organization_id=organization_id,
         created_by=created_by,
         expires_in_days=90,
     )
@@ -227,6 +226,32 @@ async def provision_managed_sip_connectivity(
     *,
     created_by: str,
 ) -> bool:
-    """Dograh-managed Cloudonix SIP auto-provisioning is disabled to avoid dependency on Dograh MPS."""
+    """Provision the organization's Dograh-managed SIP connectivity.
+
+    MPS owns the Cloudonix domain. OSS allocations are owned by ``created_by``;
+    hosted allocations are owned by ``organization_id``. Model configuration
+    and service-key rotation do not affect that identity.
+
+    Best effort by design, returning whether it succeeded: a telephony provider
+    outage must not fail authentication or discard independently provisioned
+    model configuration.
+    """
+    try:
+        from api.services.telephony.providers.cloudonix.provisioning import (
+            ensure_managed_cloudonix_configuration,
+        )
+
+        await ensure_managed_cloudonix_configuration(
+            organization_id,
+            mps_organization_id=(None if DEPLOYMENT_MODE == "oss" else organization_id),
+            created_by=created_by,
+        )
+    except Exception:
+        logger.opt(exception=True).error(
+            "Failed to provision managed Cloudonix SIP connectivity for "
+            "organization {}",
+            organization_id,
+        )
+        return False
     return True
 

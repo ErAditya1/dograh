@@ -7,6 +7,8 @@ from typing import Optional
 import aiohttp
 from loguru import logger
 
+from api.constants import CLOUDFLARED_METRICS_URL
+
 
 class TunnelURLProvider:
     """Provider for getting tunnel URLs from cloudflared service."""

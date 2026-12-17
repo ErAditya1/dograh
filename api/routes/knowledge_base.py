@@ -21,7 +21,8 @@ from api.schemas.knowledge_base import (
     ProcessDocumentRequestSchema,
 )
 from api.sdk_expose import sdk_expose
-from api.services.auth.depends import get_user
+from api.services.authz.context import require
+from api.services.authz.permissions import Perm
 from api.services.knowledge_base_content import (
     DocumentContentConflictError,
     DocumentContentTooLargeError,
@@ -30,7 +31,7 @@ from api.services.knowledge_base_content import (
     read_document_content,
     update_document_content,
 )
-from api.services.posthog_client import capture_event
+from api.services.posthog_tenant import capture_tenant_event
 from api.services.storage import storage_fs
 
 router = APIRouter(prefix="/knowledge-base", tags=["knowledge-base"])
@@ -78,7 +79,7 @@ def _to_document_response(
 )
 async def get_upload_url(
     request: DocumentUploadRequestSchema,
-    user=Depends(get_user),
+    user=Depends(require(Perm.WORKFLOWS_WRITE)),
 ):
     """Generate a presigned PUT URL for uploading a document.
 
@@ -139,7 +140,7 @@ async def get_upload_url(
 )
 async def process_document(
     request: ProcessDocumentRequestSchema,
-    user=Depends(get_user),
+    user=Depends(require(Perm.WORKFLOWS_WRITE)),
 ):
     """Trigger asynchronous processing of an uploaded document.
 
@@ -188,15 +189,14 @@ async def process_document(
             f"with OpenAI embeddings, org {user.selected_organization_id}"
         )
 
-        capture_event(
+        await capture_tenant_event(
             distinct_id=str(user.provider_id),
             event=PostHogEvent.KNOWLEDGE_BASE_CREATED,
+            organization_id=user.selected_organization_id,
             properties={
-                "document_id": document.id,
                 "document_uuid": str(request.document_uuid),
                 "filename": filename,
                 "retrieval_mode": request.retrieval_mode,
-                "organization_id": user.selected_organization_id,
             },
         )
 
@@ -246,7 +246,7 @@ async def list_documents(
     ] = None,
     limit: Annotated[int, Query(ge=1, le=100)] = 100,
     offset: Annotated[int, Query(ge=0)] = 0,
-    user=Depends(get_user),
+    user=Depends(require(Perm.WORKFLOWS_READ)),
 ):
     """List all documents for the user's organization.
 
@@ -283,7 +283,7 @@ async def list_documents(
 )
 async def get_document(
     document_uuid: str,
-    user=Depends(get_user),
+    user=Depends(require(Perm.WORKFLOWS_READ)),
 ):
     """Get details of a specific document.
 
@@ -316,7 +316,7 @@ async def get_document(
 )
 async def get_document_content(
     document_uuid: str,
-    user=Depends(get_user),
+    user=Depends(require(Perm.WORKFLOWS_READ)),
 ):
     """Return the raw text of a .txt or .md document for editing.
 
@@ -358,7 +358,7 @@ async def get_document_content(
 async def save_document_content(
     document_uuid: str,
     request: DocumentContentUpdateRequestSchema,
-    user=Depends(get_user),
+    user=Depends(require(Perm.WORKFLOWS_WRITE)),
 ):
     """Replace the text of a .txt or .md document and re-process it.
 
@@ -399,15 +399,14 @@ async def save_document_content(
         f"org {user.selected_organization_id}"
     )
 
-    capture_event(
+    await capture_tenant_event(
         distinct_id=str(user.provider_id),
         event=PostHogEvent.KNOWLEDGE_BASE_UPDATED,
+        organization_id=user.selected_organization_id,
         properties={
-            "document_id": updated.id,
             "document_uuid": updated.document_uuid,
             "retrieval_mode": updated.retrieval_mode,
             "reprocessing": updated.processing_status == "pending",
-            "organization_id": user.selected_organization_id,
         },
     )
 
@@ -420,7 +419,7 @@ async def save_document_content(
 )
 async def delete_document(
     document_uuid: str,
-    user=Depends(get_user),
+    user=Depends(require(Perm.WORKFLOWS_WRITE)),
 ):
     """Soft delete a document and its chunks.
 
@@ -460,7 +459,7 @@ async def delete_document(
 )
 async def search_chunks(
     request: ChunkSearchRequestSchema,
-    user=Depends(get_user),
+    user=Depends(require(Perm.WORKFLOWS_READ)),
 ):
     """Search for document chunks similar to the query.
 

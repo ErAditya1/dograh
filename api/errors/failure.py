@@ -17,6 +17,8 @@ import httpx
 from loguru import logger
 from pipecat.utils.run_context import get_current_org_id
 
+from api.errors import BlockedOutboundDestination
+
 
 class ErrorSource(str, Enum):
     LLM = "llm"
@@ -457,6 +459,18 @@ def classify_exception(
     internal_message = redact_failure_message(
         f"{type(exc).__name__}: {detail}" if detail else type(exc).__name__
     )
+    if isinstance(exc, BlockedOutboundDestination):
+        return DograhFailure(
+            source=source,
+            type=ErrorType.CONFIG_ERROR,
+            code="outbound-destination-blocked",
+            internal_message=internal_message,
+            external_message="The configured endpoint must use a public address.",
+            provider=_normalize_provider(provider),
+            error_owner=ErrorOwner.USER,
+            retryable=False,
+            context=failure_context,
+        )
     status_code = extract_http_status(exc)
     provider_error_code = extract_provider_error_code(exc, http_status=status_code)
     if status_code is not None:
@@ -655,6 +669,25 @@ def failure_metadata_for_processor(processor: object | None) -> ServiceFailureMe
     # operator-owned; several BYOK adapters use that prefix. Only factory metadata
     # is authoritative for ownership.
     return ServiceFailureMetadata(source, provider, ErrorOwner.OPERATOR)
+
+
+def classify_error_frame(frame: Any) -> DograhFailure:
+    """Classify a Pipecat ``ErrorFrame`` by the processor that pushed it."""
+
+    metadata = failure_metadata_for_processor(frame.processor)
+    if frame.exception is not None:
+        return classify_exception(
+            frame.exception,
+            source=metadata.source,
+            provider=metadata.provider,
+            error_owner=metadata.error_owner,
+        )
+    return classify_message(
+        frame.error,
+        source=metadata.source,
+        provider=metadata.provider,
+        error_owner=metadata.error_owner,
+    )
 
 
 def _safe_log_context(context: dict[str, Any]) -> dict[str, Any]:

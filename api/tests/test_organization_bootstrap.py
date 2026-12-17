@@ -16,6 +16,11 @@ LEASE_OWNER_TOKEN = "lease-owner-token"
 
 
 @pytest.fixture(autouse=True)
+def hosted_deployment(monkeypatch):
+    monkeypatch.setattr(bootstrap, "DEPLOYMENT_MODE", "saas")
+
+
+@pytest.fixture(autouse=True)
 def state(monkeypatch):
     """Bootstrap sentinel and catalog default; both absent by default.
 
@@ -305,3 +310,18 @@ async def test_unreadable_state_never_fails_authentication(
 
     lease.claim.assert_not_awaited()
     mps.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_oss_signup_provisions_sip_without_minting_a_key(
+    monkeypatch, lease, mps, catalog, sip
+):
+    # Self-hosted installs get a key by connecting a Dograh account instead.
+    monkeypatch.setattr(bootstrap, "DEPLOYMENT_MODE", "oss")
+    assert await bootstrap.ensure_organization_bootstrapped(
+        ORG_ID, created_by=CREATED_BY
+    )
+    mps.assert_not_awaited()
+    catalog.assert_not_awaited()
+    sip.assert_awaited_once()
+    lease.complete.assert_awaited_once()

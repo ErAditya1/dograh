@@ -23,6 +23,7 @@ import { Label } from '@/components/ui/label';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useAppConfig } from '@/context/AppConfigContext';
 import { useOrganizationTimezone } from '@/hooks/useOrganizationTimezone';
+import { detailFromError } from '@/lib/apiError';
 import { useAuth } from '@/lib/auth';
 import { copyTextToClipboard } from '@/lib/clipboard';
 import { formatDateTime } from '@/lib/dateTime';
@@ -30,9 +31,10 @@ import logger from '@/lib/logger';
 
 export default function APIKeysPage() {
     const { user, getAccessToken, redirectToLogin, loading } = useAuth();
-    const { config } = useAppConfig();
+    const { config, loading: configLoading } = useAppConfig();
     const organizationTimezone = useOrganizationTimezone();
     const isOSS = config?.deploymentMode === 'oss';
+    const canManageServiceKeys = !configLoading && config !== null && !isOSS;
 
     logger.debug('[APIKeysPage] Component render', {
         loading,
@@ -56,6 +58,7 @@ export default function APIKeysPage() {
     const [showCreatedKeyDialog, setShowCreatedKeyDialog] = useState(false);
     const [showCreatedServiceKeyDialog, setShowCreatedServiceKeyDialog] = useState(false);
     const [error, setError] = useState<string | null>(null);
+    const [createServiceKeyError, setCreateServiceKeyError] = useState<string | null>(null);
 
     // Redirect if not authenticated
     useEffect(() => {
@@ -113,9 +116,9 @@ export default function APIKeysPage() {
             userId: user?.id
         });
 
-        // Follow the pattern from UserConfigContext - check both loading and user
-        if (loading || !user) {
-            logger.debug('[APIKeysPage] fetchServiceKeys - skipping due to loading or no user');
+        // Wait until this deployment is confirmed to be Dograh Cloud.
+        if (loading || !user || !canManageServiceKeys) {
+            logger.debug('[APIKeysPage] fetchServiceKeys - waiting for authenticated cloud deployment');
             return;
         }
 
@@ -144,7 +147,7 @@ export default function APIKeysPage() {
         } finally {
             setIsServiceKeysLoading(false);
         }
-    }, [loading, user, getAccessToken, showServiceArchived]);
+    }, [loading, user, getAccessToken, showServiceArchived, canManageServiceKeys]);
 
     useEffect(() => {
         logger.debug('[APIKeysPage] useEffect for fetchApiKeys triggered');
@@ -188,14 +191,20 @@ export default function APIKeysPage() {
         }
     };
 
+    const handleCreateServiceDialogOpenChange = (open: boolean) => {
+        setCreateServiceKeyError(null);
+        setIsCreateServiceDialogOpen(open);
+    };
+
     const handleCreateServiceKey = async () => {
+        if (!canManageServiceKeys) return;
         if (!newServiceKeyName.trim()) {
-            setError('Please enter a name for the service key');
+            setCreateServiceKeyError('Please enter a name for the service key');
             return;
         }
 
         try {
-            setError(null);
+            setCreateServiceKeyError(null);
             const accessToken = await getAccessToken();
 
             const response = await createServiceKeyApiV1UserServiceKeysPost({
@@ -208,15 +217,20 @@ export default function APIKeysPage() {
                 }
             });
 
+            if (response.error) {
+                setCreateServiceKeyError(detailFromError(response.error, 'Failed to create service key'));
+                return;
+            }
+
             if (response.data) {
                 setCreatedServiceKey(response.data);
-                setIsCreateServiceDialogOpen(false);
+                handleCreateServiceDialogOpenChange(false);
                 setShowCreatedServiceKeyDialog(true);
                 setNewServiceKeyName('');
                 fetchServiceKeys();
             }
         } catch (err) {
-            setError('Failed to create service key');
+            setCreateServiceKeyError('Failed to create service key');
             console.error('Error creating service key:', err);
         }
     };
@@ -243,6 +257,7 @@ export default function APIKeysPage() {
     };
 
     const handleArchiveServiceKey = async (keyId: string) => {
+        if (!canManageServiceKeys) return;
         try {
             setError(null);
             const accessToken = await getAccessToken();
@@ -314,14 +329,11 @@ export default function APIKeysPage() {
         );
     }
 
-    // In OSS mode, check if there's already an active service key
-    const activeServiceKeys = serviceKeys.filter(key => !key.archived_at);
-    const canCreateServiceKey = !isOSS || activeServiceKeys.length === 0;
-    const showServiceKeyArchiveControls = !isOSS;
-
     return (
         <>
-            <PageLayout title="Developer Portal" description="Manage your API keys to access Dograh services programmatically">
+            <PageLayout title="Developer Portal" description={isOSS
+                ? "Manage API keys for accessing this Dograh installation."
+                : "Manage your API keys to access Dograh services programmatically"}>
 
                 {error && (
                     <div className="mb-4 p-4 bg-destructive/10 border border-destructive/20 rounded-lg text-destructive">
@@ -424,9 +436,9 @@ export default function APIKeysPage() {
                 </PageSection>
 
                 {/* Dograh Service Keys Section */}
-                <PageSection title="Dograh Service Keys"
+                {canManageServiceKeys && <PageSection title="Dograh Service Keys"
                     description="Manage service keys for accessing Dograh AI services (LLM, TTS, STT)"
-                    actions={<>{showServiceKeyArchiveControls && (
+                    actions={<>
                         <Button
                             variant="outline"
                             size="sm"
@@ -435,20 +447,14 @@ export default function APIKeysPage() {
                             {showServiceArchived ? <Eye className="w-4 h-4 mr-2" /> : <EyeOff className="w-4 h-4 mr-2" />}
                             {showServiceArchived ? 'Hide' : 'Show'} Archived
                         </Button>
-                    )}
-                        {canCreateServiceKey ? (
-                            <Button
-                                onClick={() => setIsCreateServiceDialogOpen(true)}
-                                size="sm"
-                            >
-                                <Plus className="w-4 h-4 mr-2" />
-                                Create Service Key
-                            </Button>
-                        ) : (
-                            <span className="text">
-                                To generate additional service keys, <a href="https://app.dograh.com" target="_blank" rel="noopener noreferrer" className="text-primary hover:underline">Sign up on app.dograh.com</a>
-                            </span>
-                        )}</>}>
+                        <Button
+                            onClick={() => handleCreateServiceDialogOpenChange(true)}
+                            size="sm"
+                        >
+                            <Plus className="w-4 h-4 mr-2" />
+                            Create Service Key
+                        </Button>
+                    </>}>
                     {isServiceKeysLoading ? (
                         <div className="space-y-4">
                             {[1, 2].map((i) => (
@@ -465,11 +471,9 @@ export default function APIKeysPage() {
                         <div className="text-center py-12">
                             <Key className="w-12 h-12 text-muted-foreground mx-auto mb-4" />
                             <p className="text-muted-foreground mb-4">No service keys found</p>
-                            {canCreateServiceKey && (
-                                <Button onClick={() => setIsCreateServiceDialogOpen(true)}>
-                                    Create Your First Service Key
-                                </Button>
-                            )}
+                            <Button onClick={() => handleCreateServiceDialogOpenChange(true)}>
+                                Create Your First Service Key
+                            </Button>
                         </div>
                     ) : (
                         <div className="space-y-4">
@@ -507,7 +511,7 @@ export default function APIKeysPage() {
                                         </div>
                                     </div>
                                     <div className="flex gap-2">
-                                        {!key.archived_at && showServiceKeyArchiveControls && (
+                                        {!key.archived_at && (
                                             <Button
                                                 variant="ghost"
                                                 size="sm"
@@ -522,7 +526,7 @@ export default function APIKeysPage() {
                             ))}
                         </div>
                     )}
-                </PageSection>
+                </PageSection>}
 
                 <div className="p-4 bg-yellow-500/10 border border-yellow-500/20 rounded-lg">
                     <p className="text-sm text-yellow-600 dark:text-yellow-500">
@@ -608,7 +612,7 @@ export default function APIKeysPage() {
             </Dialog>
 
             {/* Create Service Key Dialog */}
-            <Dialog open={isCreateServiceDialogOpen} onOpenChange={setIsCreateServiceDialogOpen}>
+            <Dialog open={canManageServiceKeys && isCreateServiceDialogOpen} onOpenChange={handleCreateServiceDialogOpenChange}>
                 <DialogContent>
                     <DialogHeader>
                         <DialogTitle>Create New Service Key</DialogTitle>
@@ -627,8 +631,13 @@ export default function APIKeysPage() {
                             />
                         </div>
                     </div>
+                    {createServiceKeyError && (
+                        <div role="alert" className="p-4 bg-destructive/10 border border-destructive/20 rounded-lg text-destructive">
+                            {createServiceKeyError}
+                        </div>
+                    )}
                     <DialogFooter>
-                        <Button variant="outline" onClick={() => setIsCreateServiceDialogOpen(false)}>
+                        <Button variant="outline" onClick={() => handleCreateServiceDialogOpenChange(false)}>
                             Cancel
                         </Button>
                         <Button onClick={handleCreateServiceKey}>
@@ -639,7 +648,7 @@ export default function APIKeysPage() {
             </Dialog>
 
             {/* Show Created Service Key Dialog */}
-            <Dialog open={showCreatedServiceKeyDialog} onOpenChange={setShowCreatedServiceKeyDialog}>
+            <Dialog open={canManageServiceKeys && showCreatedServiceKeyDialog} onOpenChange={setShowCreatedServiceKeyDialog}>
                 <DialogContent>
                     <DialogHeader>
                         <DialogTitle>Service Key Created Successfully</DialogTitle>

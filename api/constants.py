@@ -64,10 +64,23 @@ SERVER_IP = os.getenv("SERVER_IP", "")
 BACKEND_API_ENDPOINT = (
     os.getenv("BACKEND_API_ENDPOINT") or PUBLIC_BASE_URL or "http://localhost:8000"
 )
+# Where to read a Cloudflare quick tunnel's public URL when BACKEND_API_ENDPOINT
+# is not publicly reachable. The default is the compose service; an API running
+# on the host points this at a local metrics port, or sets it empty to skip the
+# lookup when no tunnel runs.
+CLOUDFLARED_METRICS_URL = os.getenv(
+    "CLOUDFLARED_METRICS_URL", "http://cloudflared:2000/metrics"
+)
 UI_APP_URL = os.getenv("UI_APP_URL", "http://localhost:3010")
 
 DATABASE_URL = os.environ["DATABASE_URL"]
 REDIS_URL = os.environ["REDIS_URL"]
+
+
+def is_prompt_cache_disabled() -> bool:
+    """Global kill switch, checked before cache creation or attachment."""
+    return os.getenv("DOGRAH_PROMPT_CACHE_DISABLED", "").lower() in {"1", "true"}
+
 
 DEPLOYMENT_MODE = os.getenv("DEPLOYMENT_MODE", "oss")
 CORS_ALLOWED_ORIGINS = [
@@ -100,6 +113,9 @@ STACK_SECRET_SERVER_KEY = (
 )
 DOGRAH_MPS_SECRET_KEY = os.getenv("DOGRAH_MPS_SECRET_KEY", None)
 MPS_API_URL = os.getenv("MPS_API_URL", "https://services.dograh.com")
+DOGRAH_DEPLOYMENT_ID = os.getenv(
+    "DOGRAH_DEPLOYMENT_ID", "oss" if DEPLOYMENT_MODE == "oss" else "us"
+)
 DOGRAH_DEVOPS_SECRET = os.getenv("DOGRAH_DEVOPS_SECRET") or None
 ENABLE_PROMETHEUS_METRICS = (
     os.getenv("ENABLE_PROMETHEUS_METRICS", "false").lower() == "true"
@@ -320,3 +336,24 @@ GOOGLE_REDIRECT_URI = os.getenv("GOOGLE_REDIRECT_URI", "http://localhost:3000/ap
 
 TUNER_BASE_URL = os.getenv("TUNER_BASE_URL", "https://api.usetuner.ai")
 
+# Agent builder (services/workflow/builder_runtime).
+# A conversation attached to an agent ends after this much idle time; the next
+# visit starts a new one and the old one stays readable in History.
+# Floored: zero or less would end every conversation the moment it is opened.
+BUILDER_CONVERSATION_IDLE_HOURS = max(
+    0.25, float(os.getenv("BUILDER_CONVERSATION_IDLE_HOURS", "4"))
+)
+# Checkpoints of closed conversations are deleted after this many days. The
+# display transcript is kept until the user deletes the conversation.
+# Floored: zero or less would delete the checkpoints of a conversation that
+# closed a moment ago.
+BUILDER_CHECKPOINT_RETENTION_DAYS = max(
+    1, int(os.getenv("BUILDER_CHECKPOINT_RETENTION_DAYS", "30"))
+)
+# Mark the stable prompt prefix for provider-side caching. Verified through
+# the model service on 4 Dec 2026: a repeated call read 9,405 of 9,409 prompt
+# tokens from cache. Set to false if a provider route ever rejects the marker.
+# DOGRAH_PROMPT_CACHE_DISABLED, the global switch, turns this off as well.
+BUILDER_PROMPT_CACHE_ENABLED = (
+    os.getenv("BUILDER_PROMPT_CACHE_ENABLED", "true").lower() == "true"
+)

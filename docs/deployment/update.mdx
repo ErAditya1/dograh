@@ -5,6 +5,10 @@ description: "Update your self-hosted Dograh stack to a newer image version"
 
 This guide covers updating a Dograh stack you've already deployed with [Docker](/deployment/docker) or a [custom domain](/deployment/custom-domain). You run commands from the same directory that contains your `docker-compose.yaml` (this is the `dograh/` directory if you used `setup_remote.sh`).
 
+<Note>
+If you run Dograh Enterprise, [contact the Dograh team](/deployment/enterprise) for the Enterprise release that matches your target Dograh version.
+</Note>
+
 There are three update flows depending on how you deployed:
 
 - **Remote, prebuilt mode** (most users) — use [`update_remote.sh`](#remote-prebuilt-mode-recommended) below.

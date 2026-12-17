@@ -1,6 +1,6 @@
 {
   "name": "ui",
-  "version": "1.49.0",
+  "version": "1.55.0",
   "private": true,
   "scripts": {
     "dev": "cross-env NODE_OPTIONS=--enable-source-maps node scripts/dev-server.mjs",
@@ -8,14 +8,13 @@
     "start": "next start",
     "lint": "next lint",
     "fix-lint": "npx eslint --fix . --ignore-pattern '.next/*' --ignore-pattern 'node_modules/*' --ignore-pattern 'next-env.d.ts'",
-    "generate-client": "openapi-ts",
+    "generate-client": "python ../scripts/generate_ui_client.py",
     "test": "vitest run",
     "test:display-options": "node scripts/test-display-options.mts",
     "lint:lead-flow": "bash ../../user_onboarding/scripts/check_lead_flow.sh"
   },
   "dependencies": {
     "@calcom/embed-react": "^1.5.3",
-    "@dagrejs/dagre": "^1.1.4",
     "@floating-ui/react-dom": "^2.1.9",
     "@next/third-parties": "^16.3.1",
     "@radix-ui/react-alert-dialog": "^1.1.15",
