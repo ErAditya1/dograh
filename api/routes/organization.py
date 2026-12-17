@@ -1854,6 +1854,11 @@ async def update_phone_number(
         raise HTTPException(status_code=404, detail="Phone number not found")
 
     if request.inbound_workflow_id is not None:
+        if getattr(existing, "pool_type", None) in ("shared_trial", "shared_multi_org"):
+            raise HTTPException(
+                status_code=400,
+                detail="Inbound routing is only available on Dedicated phone numbers. Shared numbers cannot receive inbound calls.",
+            )
         await _ensure_workflow_belongs_to_org(
             request.inbound_workflow_id, user.selected_organization_id
         )

@@ -358,6 +358,10 @@ export default function TelephonyConfigurationsPage() {
   // Save inbound agent assignment
   const handleSaveInboundAgent = async () => {
     if (!assignAgentTarget) return;
+    if (assignAgentTarget.pool_type === "shared_trial" || assignAgentTarget.pool_type === "shared_multi_org") {
+      toast.error("Inbound routing is only available on Dedicated phone numbers.");
+      return;
+    }
     try {
       setSavingAgent(true);
       const token = await getAccessToken();
@@ -606,35 +610,52 @@ export default function TelephonyConfigurationsPage() {
 
                         <CardContent className="space-y-3 pb-4 px-5 text-xs">
                           {/* Inbound Agent Routing */}
-                          <div className="rounded-lg bg-muted/40 p-2.5 border space-y-1.5">
-                            <div className="flex items-center justify-between text-muted-foreground">
-                              <span className="font-medium">Inbound Agent:</span>
-                              <Button
-                                variant="ghost"
-                                size="sm"
-                                onClick={() => {
-                                  setAssignAgentTarget(num);
-                                  setSelectedWorkflowId(
-                                    num.inbound_workflow_id ? String(num.inbound_workflow_id) : "__none__"
-                                  );
-                                }}
-                                className="h-5 px-1.5 text-[11px] text-primary hover:text-primary/80"
-                              >
-                                {num.inbound_workflow_id ? "Change Agent" : "Assign Agent"}
-                              </Button>
+                          {isShared || isMultiOrg ? (
+                            <div className="rounded-lg bg-muted/40 p-2.5 border border-dashed space-y-1">
+                              <div className="flex items-center justify-between text-muted-foreground">
+                                <span className="font-medium text-[11px]">Inbound Agent:</span>
+                                <Badge
+                                  variant="outline"
+                                  className="text-[10px] bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20 font-medium h-4 px-1.5"
+                                >
+                                  Outbound Only
+                                </Badge>
+                              </div>
+                              <p className="text-[11px] text-muted-foreground leading-snug">
+                                Shared numbers cannot receive incoming calls. Claim a dedicated number to enable inbound agent routing.
+                              </p>
                             </div>
-                            <div className="font-semibold text-foreground truncate">
-                              {num.inbound_workflow_name ? (
-                                <span className="text-emerald-700 dark:text-emerald-300">
-                                  ✓ {num.inbound_workflow_name}
-                                </span>
-                              ) : (
-                                <span className="text-muted-foreground italic">
-                                  No inbound agent assigned
-                                </span>
-                              )}
+                          ) : (
+                            <div className="rounded-lg bg-muted/40 p-2.5 border space-y-1.5">
+                              <div className="flex items-center justify-between text-muted-foreground">
+                                <span className="font-medium">Inbound Agent:</span>
+                                <Button
+                                  variant="ghost"
+                                  size="sm"
+                                  onClick={() => {
+                                    setAssignAgentTarget(num);
+                                    setSelectedWorkflowId(
+                                      num.inbound_workflow_id ? String(num.inbound_workflow_id) : "__none__"
+                                    );
+                                  }}
+                                  className="h-5 px-1.5 text-[11px] text-primary hover:text-primary/80"
+                                >
+                                  {num.inbound_workflow_id ? "Change Agent" : "Assign Agent"}
+                                </Button>
+                              </div>
+                              <div className="font-semibold text-foreground truncate">
+                                {num.inbound_workflow_name ? (
+                                  <span className="text-emerald-700 dark:text-emerald-300">
+                                    ✓ {num.inbound_workflow_name}
+                                  </span>
+                                ) : (
+                                  <span className="text-muted-foreground italic">
+                                    No inbound agent assigned
+                                  </span>
+                                )}
+                              </div>
                             </div>
-                          </div>
+                          )}
 
                           {/* Footer Actions */}
                           <div className="pt-2 border-t flex items-center justify-between gap-2">
